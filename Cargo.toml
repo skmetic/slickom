@@ -1,6 +1,6 @@
 [package]
 name = "slickom"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "A minicom-like serial terminal with a resize-safe scrollback and a dedicated input line"
 license = "MIT"
@@ -12,6 +12,7 @@ clap = { version = "4.6.10", features = ["derive"] }
 ratatui = "0.30.2"
 # No libudev: keeps the build free of system libraries on Linux.
 serialport = { version = "4.10.1", default-features = false }
+toml = { version = "1.2.3", default-features = false, features = ["std", "serde", "parse"] }
 unicode-width = "0.2.3"
 
 [profile.release]

@@ -147,6 +147,8 @@ impl Slickom {
             .env("TERM", "xterm-256color")
             // Copy through the terminal, never to the real clipboard.
             .env("SLICKOM_CLIPBOARD", "osc52")
+            // Never read the user's own config file.
+            .env("XDG_CONFIG_HOME", "/nonexistent")
             .stdin(tty(&pty.slave))
             .stdout(tty(&pty.slave))
             .stderr(tty(&pty.slave));
@@ -628,6 +630,30 @@ fn mouse_drag_selects_and_copies_output() {
         || format!("{:?}", osc52(&sim)),
     );
     sim.quit();
+}
+
+#[test]
+fn config_file_profile_sets_options() {
+    let dir = std::env::temp_dir().join(format!("slickom-e2e-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("config.toml");
+    std::fs::write(&file, "eol = \"crlf\"\n[profile.dev]\ntimestamps = true\n").unwrap();
+    let file = file.to_str().unwrap();
+
+    let dev = Device::silent();
+    let sim = Slickom::start(&dev, &["--config", file, "-p", "dev"]);
+    sim.wait_screen("the profile's options", |rows| {
+        rows.iter().any(|r| r.contains("Enter=CRLF time"))
+    });
+    sim.quit();
+    // The command line wins over the file.
+    let sim = Slickom::start(&dev, &["--config", file, "--eol", "lf"]);
+    sim.wait_screen("the command line's option", |rows| {
+        rows.iter()
+            .any(|r| r.contains("Enter=LF") && !r.contains(" time"))
+    });
+    sim.quit();
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
