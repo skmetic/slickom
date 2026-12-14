@@ -69,7 +69,7 @@ On Linux your user needs access to the device, usually by being in the
 | `--tab` | device | what Tab does: `device`, `words` or `send` (see [Tab completion](#tab-completion)) |
 | `-w, --words FILE` | | extra words for Tab completion, for example a list of commands |
 | `-e, --echo` | off | show what you send (local echo) |
-| `-t, --timestamps` | off | timestamp in front of every line |
+| `-t, --timestamps` | off | date and time in front of every line |
 | `-c, --char-mode` | off | start in character mode |
 | `-C, --capture FILE` | | append received lines to FILE |
 | `--scrollback` | 100000 | lines kept in memory |
@@ -205,7 +205,8 @@ matches several per line (like bash and many embedded shells).
   screen clearing, so the history is kept. This means full-screen programs
   such as `vi` or `top` do not display correctly.
 - **Capture files** contain the text of each finished line, without escape
-  sequences. With timestamps on, each line starts with its timestamp.
+  sequences. With timestamps on, each line starts with its timestamp,
+  `[YYYY-MM-DD HH:MM:SS.mmm]`.
 - **Virtual serial ports** (pseudo terminals from QEMU `-serial pty` or
   `socat`) work. On macOS these do not support setting a baud rate, so the
   baud rate is ignored for them.
@@ -214,9 +215,11 @@ matches several per line (like bash and many embedded shells).
   drag over the output to select, and the text is copied when you let go.
   Double-click copies a word, triple-click a whole line; keep the button
   down after the last click and drag to add whole words or whole lines.
-  Dragging below the
-  output scrolls it. Lines that were wrapped on screen are copied as one
-  line, and timestamps are not copied. A click or any key clears the
+  Dragging below the output scrolls it. Lines that were wrapped on screen
+  are copied as one line. With timestamps shown, a line selected from its
+  start is copied with its timestamp, and the timestamp is highlighted with
+  the selection. A double-clicked word is copied without the timestamp,
+  even when it is the first word of the line. A click or any key clears the
   selection. The Up and Down keys stay with the input history.
 
   The text goes to the clipboard with `pbcopy` on macOS and `wl-copy`,

@@ -44,10 +44,14 @@ fn draw_output(frame: &mut Frame, app: &App, area: Rect) {
                 // The empty line waiting for input has no meaningful time.
                 let waiting = line.cells.is_empty() && r.line == app.sb.last_id();
                 if r.first && !waiting {
-                    spans.push(Span::styled(
-                        line.time.format("[%H:%M:%S%.3f] ").to_string(),
-                        stamp_style,
-                    ));
+                    // A stamp that will be copied with the line is selected too.
+                    let copied = app.selection.as_ref().is_some_and(|s| s.has_stamp(r.line));
+                    let style = if copied {
+                        stamp_style.add_modifier(Modifier::REVERSED)
+                    } else {
+                        stamp_style
+                    };
+                    spans.push(Span::styled(line.stamp(), style));
                 } else {
                     spans.push(Span::raw(" ".repeat(prefix)));
                 }

@@ -99,6 +99,12 @@ impl Line {
         }
     }
 
+    /// The timestamp shown in front of the line and written to the capture
+    /// file, with the space after it: "[YYYY-MM-DD HH:MM:SS.mmm] ".
+    pub fn stamp(&self) -> String {
+        self.time.format("[%Y-%m-%d %H:%M:%S%.3f] ").to_string()
+    }
+
     pub fn text(&self) -> String {
         let s: String = self.cells.iter().map(|c| c.ch).collect();
         s.trim_end().to_string()

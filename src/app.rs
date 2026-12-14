@@ -157,8 +157,8 @@ const WHEEL_ROWS: usize = 3;
 /// Clicks closer together than this make a double or triple click.
 const MULTI_CLICK: Duration = Duration::from_millis(400);
 
-/// Width taken by the "[HH:MM:SS.mmm] " prefix.
-pub const TIMESTAMP_WIDTH: usize = 15;
+/// Width taken by the "[YYYY-MM-DD HH:MM:SS.mmm] " prefix.
+pub const TIMESTAMP_WIDTH: usize = 26;
 
 pub struct App {
     pub sb: Scrollback,
@@ -404,7 +404,7 @@ impl App {
 
     fn copy_selection(&mut self) {
         if let Some(s) = &self.selection {
-            let text = s.text(&self.sb);
+            let text = s.text(&self.sb, self.prefix_width() > 0);
             if !text.is_empty() {
                 self.copy_request = Some(text);
             }
@@ -1139,7 +1139,7 @@ fn on_off(b: bool) -> &'static str {
 
 fn write_line(f: &mut impl Write, line: &Line, timestamps: bool) -> std::io::Result<()> {
     if timestamps {
-        write!(f, "[{}] ", line.time.format("%H:%M:%S%.3f"))?;
+        write!(f, "{}", line.stamp())?;
     }
     writeln!(f, "{}", line.text())
 }
