@@ -629,6 +629,17 @@ fn mouse_drag_selects_and_copies_output() {
         || osc52(&sim).as_deref() == Some("delta"),
         || format!("{:?}", osc52(&sim)),
     );
+
+    // A double click and a drag extend the selection by whole words.
+    sim.keys(format!("\x1b[<0;2;{row}M\x1b[<0;2;{row}m").as_bytes());
+    sim.keys(format!("\x1b[<0;2;{row}M").as_bytes());
+    sim.keys(format!("\x1b[<32;3;{}M", row + 1).as_bytes());
+    sim.keys(format!("\x1b[<0;3;{}m", row + 1).as_bytes());
+    wait_for(
+        "the words copied",
+        || osc52(&sim).as_deref() == Some("alpha beta\ngamma"),
+        || format!("{:?}", osc52(&sim)),
+    );
     sim.quit();
 }
 

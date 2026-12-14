@@ -16,6 +16,15 @@ pub struct Point {
     pub col: usize,
 }
 
+/// What a drag extends the selection by: cells after a single click, whole
+/// words after a double click, whole lines after a triple click.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unit {
+    Char,
+    Word,
+    Line,
+}
+
 pub struct Selection {
     /// Where the selection started.
     pub anchor: Point,
@@ -25,6 +34,11 @@ pub struct Selection {
     pub dragging: bool,
     /// The mouse moved while the button was held.
     pub moved: bool,
+    /// What a drag extends the selection by.
+    pub unit: Unit,
+    /// The first and the last cell of what the click selected (the word or
+    /// the line). A drag never shrinks the selection below this.
+    origin: (Point, Point),
 }
 
 impl Selection {
@@ -34,6 +48,42 @@ impl Selection {
             head,
             dragging: false,
             moved: false,
+            unit: Unit::Char,
+            origin: (anchor, anchor),
+        }
+    }
+
+    /// A selection of the cells `start` to `end` (both included) that a drag
+    /// extends by `unit`.
+    pub fn expanded(start: Point, end: Point, unit: Unit) -> Self {
+        Selection {
+            unit,
+            origin: (start, end),
+            ..Selection::new(start, end)
+        }
+    }
+
+    /// Moves the free end to `p`, rounded out to a whole word or line, so
+    /// the selection covers the clicked word or line and everything up to
+    /// the word or line under `p`.
+    pub fn extend_to(&mut self, p: Point, sb: &Scrollback) {
+        let cells = sb.get(p.line).map_or(&[][..], |l| &l.cells[..]);
+        let at = |col| Point { line: p.line, col };
+        let (start, end) = match self.unit {
+            Unit::Char => (p, p),
+            Unit::Word => {
+                let (s, e) = word_at(cells, p.col);
+                (at(s), at(e))
+            }
+            Unit::Line => (at(0), at(cells.len().saturating_sub(1))),
+        };
+        let (os, oe) = self.origin;
+        if start < os {
+            self.anchor = oe;
+            self.head = start;
+        } else {
+            self.anchor = os;
+            self.head = end.max(oe);
         }
     }
 
@@ -160,6 +210,39 @@ mod tests {
         assert_eq!(s.text(&sb), "second line");
         assert!(s.contains(first + 1, 5));
         assert!(!s.contains(first + 2, 0));
+    }
+
+    #[test]
+    fn drags_extend_by_whole_words_and_lines() {
+        let sb = sb("one two three\r\nfour five\r\nsix\r\n");
+        let first = sb.first_id();
+        let p = |line, col| Point {
+            line: first + line,
+            col,
+        };
+        // Double click on "five", drag forward into "six" and back into "two".
+        let mut s = Selection::expanded(p(1, 5), p(1, 8), Unit::Word);
+        s.extend_to(p(2, 1), &sb);
+        assert_eq!(s.text(&sb), "five\nsix");
+        s.extend_to(p(0, 5), &sb);
+        assert_eq!(s.text(&sb), "two three\nfour five");
+        // Back inside the word: just the word.
+        s.extend_to(p(1, 6), &sb);
+        assert_eq!(s.text(&sb), "five");
+
+        // Triple click on the middle line, drag down and then up.
+        let mut s = Selection::expanded(p(1, 0), p(1, 8), Unit::Line);
+        s.extend_to(p(2, 0), &sb);
+        assert_eq!(s.text(&sb), "four five\nsix");
+        s.extend_to(p(0, 9), &sb);
+        assert_eq!(s.text(&sb), "one two three\nfour five");
+
+        // A plain drag goes cell by cell.
+        let mut s = Selection::new(p(0, 4), p(0, 4));
+        s.extend_to(p(0, 5), &sb);
+        assert_eq!(s.text(&sb), "tw");
+        s.extend_to(p(0, 2), &sb);
+        assert_eq!(s.text(&sb), "e t");
     }
 
     #[test]

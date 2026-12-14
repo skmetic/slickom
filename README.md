@@ -137,7 +137,7 @@ Commands start with `Ctrl-A`, as in minicom. `Ctrl-A Z` shows them all.
 | `Ctrl-A O` | mouse capture on or off |
 | `Ctrl-A A` | send a literal Ctrl-A |
 | mouse wheel | scroll the output (or move through the completion list) |
-| mouse drag | select output text and copy it (double-click: word, triple-click: line) |
+| mouse drag | select output text and copy it (double-click: word, triple-click: line; drag after them to add whole words or lines) |
 | `PgUp` / `PgDn` | scroll one page back or forward |
 | `Shift-Up` / `Shift-Down` | scroll one row |
 | `Shift-Home` / `Shift-End` | go to the top or bottom of the scrollback |
@@ -212,7 +212,9 @@ matches several per line (like bash and many embedded shells).
 - **Mouse and text selection.** slickom captures the mouse so that the wheel
   scrolls the output, and selects text itself, so you need only the mouse:
   drag over the output to select, and the text is copied when you let go.
-  Double-click copies a word, triple-click a whole line. Dragging below the
+  Double-click copies a word, triple-click a whole line; keep the button
+  down after the last click and drag to add whole words or whole lines.
+  Dragging below the
   output scrolls it. Lines that were wrapped on screen are copied as one
   line, and timestamps are not copied. A click or any key clears the
   selection. The Up and Down keys stay with the input history.
