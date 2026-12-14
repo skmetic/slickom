@@ -53,18 +53,31 @@ fn draw_output(frame: &mut Frame, app: &App, area: Rect) {
                 }
             }
             // Group runs of cells with the same attributes into spans.
-            let cells = &line.cells[r.start..r.end];
-            let mut run = String::new();
-            let mut attr = cells.first().map_or(Attr::PLAIN, |c| c.attr);
-            for c in cells {
-                if c.attr != attr {
-                    spans.push(Span::styled(std::mem::take(&mut run), attr.style()));
-                    attr = c.attr;
+            // Selected cells are shown reversed.
+            let style = |(attr, selected): (Attr, bool)| {
+                if selected {
+                    attr.style().add_modifier(Modifier::REVERSED)
+                } else {
+                    attr.style()
                 }
+            };
+            let selected = |col| {
+                app.selection
+                    .as_ref()
+                    .is_some_and(|s| s.contains(r.line, col))
+            };
+            let mut run = String::new();
+            let mut key = (Attr::PLAIN, false);
+            for (col, c) in line.cells.iter().enumerate().take(r.end).skip(r.start) {
+                let k = (c.attr, selected(col));
+                if k != key && !run.is_empty() {
+                    spans.push(Span::styled(std::mem::take(&mut run), style(key)));
+                }
+                key = k;
                 run.push(c.ch);
             }
             if !run.is_empty() {
-                spans.push(Span::styled(run, attr.style()));
+                spans.push(Span::styled(run, style(key)));
             }
             Line::from(spans)
         })
@@ -343,6 +356,10 @@ const HELP_KEYS: &[(&str, &str)] = &[
     ("Shift-Up / Down", "one row"),
     ("Shift-Home / End", "top / bottom"),
     ("Esc", "clear input / bottom"),
+    ("", ""),
+    ("Mouse", ""),
+    ("Drag", "select and copy"),
+    ("Double / triple", "copy word / line"),
     ("", ""),
     ("LINE mode", ""),
     ("Enter", "send line + ending"),

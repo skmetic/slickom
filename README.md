@@ -73,7 +73,7 @@ On Linux your user needs access to the device, usually by being in the
 | `-c, --char-mode` | off | start in character mode |
 | `-C, --capture FILE` | | append received lines to FILE |
 | `--scrollback` | 100000 | lines kept in memory |
-| `--no-mouse` | | do not capture the mouse (see [Text selection](#other-behaviour)) |
+| `--no-mouse` | | leave the mouse to the terminal (see [Text selection](#other-behaviour)) |
 
 ## Keys
 
@@ -96,6 +96,7 @@ Commands start with `Ctrl-A`, as in minicom. `Ctrl-A Z` shows them all.
 | `Ctrl-A O` | mouse capture on or off |
 | `Ctrl-A A` | send a literal Ctrl-A |
 | mouse wheel | scroll the output (or move through the completion list) |
+| mouse drag | select output text and copy it (double-click: word, triple-click: line) |
 | `PgUp` / `PgDn` | scroll one page back or forward |
 | `Shift-Up` / `Shift-Down` | scroll one row |
 | `Shift-Home` / `Shift-End` | go to the top or bottom of the scrollback |
@@ -168,10 +169,22 @@ matches several per line (like bash and many embedded shells).
   `socat`) work. On macOS these do not support setting a baud rate, so the
   baud rate is ignored for them.
 - **Mouse and text selection.** slickom captures the mouse so that the wheel
-  scrolls the output. The Up and Down keys stay with the input history. While
-  the mouse is captured, hold Shift to select text with your terminal (Option
-  in iTerm2). In Terminal.app, View > Allow Mouse Reporting (Cmd-R) switches
-  capture off and on. To leave the mouse to the terminal, start slickom with
+  scrolls the output, and selects text itself, so you need only the mouse:
+  drag over the output to select, and the text is copied when you let go.
+  Double-click copies a word, triple-click a whole line. Dragging below the
+  output scrolls it. Lines that were wrapped on screen are copied as one
+  line, and timestamps are not copied. A click or any key clears the
+  selection. The Up and Down keys stay with the input history.
+
+  The text goes to the clipboard with `pbcopy` on macOS and `wl-copy`,
+  `xclip` or `xsel` on Linux. Over SSH, or when none of these is installed,
+  slickom asks the terminal to set the clipboard (OSC 52). Most terminals
+  support this; iTerm2 needs Settings > General > Selection > "Applications
+  in terminal may access clipboard", and tmux needs `set -g set-clipboard
+  on`. Set `SLICKOM_CLIPBOARD=osc52` to always use OSC 52.
+
+  Holding Shift (Option in iTerm2) still selects with the terminal instead.
+  To leave the mouse to the terminal altogether, start slickom with
   `--no-mouse` or press `Ctrl-A O`; the wheel then no longer scrolls the
   output (most terminals turn it into Up/Down keys, which browse the input
   history), so use PgUp and PgDn.
@@ -185,6 +198,8 @@ matches several per line (like bash and many embedded shells).
 | `src/scrollback.rs` | line buffer, escape-sequence parser, wrapping and scroll positions |
 | `src/editor.rs` | the input line editor and its history |
 | `src/complete.rs` | Tab completion: word list, parsing the device's answer, the completion list |
+| `src/select.rs` | selecting output text with the mouse |
+| `src/clipboard.rs` | copying to the clipboard (system program or OSC 52) |
 | `tests/e2e.rs` | end-to-end tests in a pseudo terminal |
 | `src/serial.rs` | opening ports, the reader thread with reconnect, port listing |
 | `src/ui.rs` | drawing the output, status bar, input line and help |
