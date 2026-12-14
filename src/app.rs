@@ -15,7 +15,7 @@ use serialport::SerialPort;
 use crate::complete::{self, Completion, Vocabulary};
 use crate::editor::LineEditor;
 use crate::scrollback::{Attr, Line, Pos, Scrollback};
-use crate::select::{self, Point, Selection};
+use crate::select::{self, Point, Selection, Unit};
 use crate::serial::PortSettings;
 
 pub enum AppEvent {
@@ -157,8 +157,8 @@ const WHEEL_ROWS: usize = 3;
 /// Clicks closer together than this make a double or triple click.
 const MULTI_CLICK: Duration = Duration::from_millis(400);
 
-/// Width taken by the "[HH:MM:SS.mmm] " prefix.
-pub const TIMESTAMP_WIDTH: usize = 15;
+/// Width taken by the "[YYYY-MM-DD HH:MM:SS.mmm] " prefix.
+pub const TIMESTAMP_WIDTH: usize = 26;
 
 pub struct App {
     pub sb: Scrollback,
@@ -337,7 +337,8 @@ impl App {
     }
 
     /// A click starts a selection; a double click selects a word and a
-    /// triple click the whole line.
+    /// triple click the whole line. Dragging after a double or triple click
+    /// extends the selection by whole words or lines.
     fn mouse_down(&mut self, x: u16, y: u16) {
         let now = Instant::now();
         let count = match self.last_click {
@@ -352,22 +353,21 @@ impl App {
         let Some(p) = self.point_at(x, y) else { return };
         let cells = self.sb.get(p.line).map_or(&[][..], |l| &l.cells[..]);
         let at = |col| Point { line: p.line, col };
-        match count {
-            1 => {
-                let mut s = Selection::new(p, p);
-                s.dragging = true;
-                self.selection = Some(s);
-            }
+        let mut s = match count {
+            1 => Selection::new(p, p),
             2 => {
                 let (start, end) = select::word_at(cells, p.col);
-                self.selection = Some(Selection::new(at(start), at(end)));
-                self.copy_selection();
+                Selection::expanded(at(start), at(end), Unit::Word)
             }
             _ => {
                 let end = cells.len().saturating_sub(1);
-                self.selection = Some(Selection::new(at(0), at(end)));
-                self.copy_selection();
+                Selection::expanded(at(0), at(end), Unit::Line)
             }
+        };
+        s.dragging = true;
+        self.selection = Some(s);
+        if count > 1 {
+            self.copy_selection();
         }
     }
 
@@ -383,13 +383,13 @@ impl App {
         }
         let p = self.point_at(x, y);
         if let (Some(s), Some(p)) = (self.selection.as_mut(), p) {
-            s.head = p;
+            s.extend_to(p, &self.sb);
             s.moved = true;
         }
     }
 
     /// Releasing the button copies what was dragged over. A plain click
-    /// clears the selection.
+    /// clears the selection; a double or triple click keeps its word or line.
     fn mouse_up(&mut self) {
         let Some(s) = self.selection.as_mut().filter(|s| s.dragging) else {
             return;
@@ -397,14 +397,14 @@ impl App {
         s.dragging = false;
         if s.moved {
             self.copy_selection();
-        } else {
+        } else if s.unit == Unit::Char {
             self.selection = None;
         }
     }
 
     fn copy_selection(&mut self) {
         if let Some(s) = &self.selection {
-            let text = s.text(&self.sb);
+            let text = s.text(&self.sb, self.prefix_width() > 0);
             if !text.is_empty() {
                 self.copy_request = Some(text);
             }
@@ -1139,7 +1139,7 @@ fn on_off(b: bool) -> &'static str {
 
 fn write_line(f: &mut impl Write, line: &Line, timestamps: bool) -> std::io::Result<()> {
     if timestamps {
-        write!(f, "[{}] ", line.time.format("%H:%M:%S%.3f"))?;
+        write!(f, "{}", line.stamp())?;
     }
     writeln!(f, "{}", line.text())
 }

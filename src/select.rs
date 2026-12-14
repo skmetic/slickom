@@ -16,6 +16,15 @@ pub struct Point {
     pub col: usize,
 }
 
+/// What a drag extends the selection by: cells after a single click, whole
+/// words after a double click, whole lines after a triple click.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unit {
+    Char,
+    Word,
+    Line,
+}
+
 pub struct Selection {
     /// Where the selection started.
     pub anchor: Point,
@@ -25,6 +34,11 @@ pub struct Selection {
     pub dragging: bool,
     /// The mouse moved while the button was held.
     pub moved: bool,
+    /// What a drag extends the selection by.
+    pub unit: Unit,
+    /// The first and the last cell of what the click selected (the word or
+    /// the line). A drag never shrinks the selection below this.
+    origin: (Point, Point),
 }
 
 impl Selection {
@@ -34,6 +48,42 @@ impl Selection {
             head,
             dragging: false,
             moved: false,
+            unit: Unit::Char,
+            origin: (anchor, anchor),
+        }
+    }
+
+    /// A selection of the cells `start` to `end` (both included) that a drag
+    /// extends by `unit`.
+    pub fn expanded(start: Point, end: Point, unit: Unit) -> Self {
+        Selection {
+            unit,
+            origin: (start, end),
+            ..Selection::new(start, end)
+        }
+    }
+
+    /// Moves the free end to `p`, rounded out to a whole word or line, so
+    /// the selection covers the clicked word or line and everything up to
+    /// the word or line under `p`.
+    pub fn extend_to(&mut self, p: Point, sb: &Scrollback) {
+        let cells = sb.get(p.line).map_or(&[][..], |l| &l.cells[..]);
+        let at = |col| Point { line: p.line, col };
+        let (start, end) = match self.unit {
+            Unit::Char => (p, p),
+            Unit::Word => {
+                let (s, e) = word_at(cells, p.col);
+                (at(s), at(e))
+            }
+            Unit::Line => (at(0), at(cells.len().saturating_sub(1))),
+        };
+        let (os, oe) = self.origin;
+        if start < os {
+            self.anchor = oe;
+            self.head = start;
+        } else {
+            self.anchor = os;
+            self.head = end.max(oe);
         }
     }
 
@@ -51,12 +101,30 @@ impl Selection {
         (start..=end).contains(&Point { line, col })
     }
 
+    /// Whether the timestamp of `line` goes with the selection: the line is
+    /// selected from its first cell. A word selection starts at a word, not
+    /// at the line, so its first line has no stamp even when that word is
+    /// the line's first.
+    pub fn has_stamp(&self, line: u64) -> bool {
+        let (start, _) = self.range();
+        self.contains(line, 0) && !(self.unit == Unit::Word && line == start.line)
+    }
+
     /// The selected text: one line per logical line, trailing spaces removed.
-    pub fn text(&self, sb: &Scrollback) -> String {
+    /// With `stamps`, a line selected from its first cell starts with its
+    /// timestamp, as it is shown on screen (see `has_stamp`).
+    pub fn text(&self, sb: &Scrollback, stamps: bool) -> String {
         let (start, end) = self.range();
         let mut lines = Vec::new();
         for id in start.line..=end.line {
             let Some(line) = sb.get(id) else { continue };
+            // The empty line waiting for input is shown without a stamp.
+            let waiting = line.cells.is_empty() && id == sb.last_id();
+            let stamp = if stamps && !waiting && self.has_stamp(id) {
+                line.stamp()
+            } else {
+                String::new()
+            };
             let len = line.cells.len();
             let from = if id == start.line { start.col } else { 0 }.min(len);
             let to = if id == end.line {
@@ -69,7 +137,7 @@ impl Selection {
                 .iter()
                 .map(|c| c.ch)
                 .collect();
-            lines.push(s.trim_end().to_string());
+            lines.push(format!("{stamp}{s}").trim_end().to_string());
         }
         lines.join("\n")
     }
@@ -154,12 +222,73 @@ mod tests {
         };
         // From "world" to "sec", dragged backwards.
         let s = Selection::new(p(1, 2), p(0, 6));
-        assert_eq!(s.text(&sb), "world\nsec");
+        assert_eq!(s.text(&sb, false), "world\nsec");
         // A whole line with trailing spaces, and past the end of the line.
         let s = Selection::new(p(1, 0), p(1, 99));
-        assert_eq!(s.text(&sb), "second line");
+        assert_eq!(s.text(&sb, false), "second line");
         assert!(s.contains(first + 1, 5));
         assert!(!s.contains(first + 2, 0));
+    }
+
+    #[test]
+    fn drags_extend_by_whole_words_and_lines() {
+        let sb = sb("one two three\r\nfour five\r\nsix\r\n");
+        let first = sb.first_id();
+        let p = |line, col| Point {
+            line: first + line,
+            col,
+        };
+        // Double click on "five", drag forward into "six" and back into "two".
+        let mut s = Selection::expanded(p(1, 5), p(1, 8), Unit::Word);
+        s.extend_to(p(2, 1), &sb);
+        assert_eq!(s.text(&sb, false), "five\nsix");
+        s.extend_to(p(0, 5), &sb);
+        assert_eq!(s.text(&sb, false), "two three\nfour five");
+        // Back inside the word: just the word.
+        s.extend_to(p(1, 6), &sb);
+        assert_eq!(s.text(&sb, false), "five");
+
+        // Triple click on the middle line, drag down and then up.
+        let mut s = Selection::expanded(p(1, 0), p(1, 8), Unit::Line);
+        s.extend_to(p(2, 0), &sb);
+        assert_eq!(s.text(&sb, false), "four five\nsix");
+        s.extend_to(p(0, 9), &sb);
+        assert_eq!(s.text(&sb, false), "one two three\nfour five");
+
+        // A plain drag goes cell by cell.
+        let mut s = Selection::new(p(0, 4), p(0, 4));
+        s.extend_to(p(0, 5), &sb);
+        assert_eq!(s.text(&sb, false), "tw");
+        s.extend_to(p(0, 2), &sb);
+        assert_eq!(s.text(&sb, false), "e t");
+    }
+
+    #[test]
+    fn stamps_go_with_lines_selected_from_their_start() {
+        let sb = sb("alpha beta\r\ngamma\r\n");
+        let first = sb.first_id();
+        let stamp = |line| sb.get(first + line).unwrap().stamp();
+        let p = |line, col| Point {
+            line: first + line,
+            col,
+        };
+        // From the middle of a line: no stamp on it, but on the next one.
+        let s = Selection::new(p(0, 6), p(1, 2));
+        assert_eq!(s.text(&sb, true), format!("beta\n{}gam", stamp(1)));
+        // A whole line.
+        let s = Selection::new(p(0, 0), p(0, 9));
+        assert_eq!(s.text(&sb, true), format!("{}alpha beta", stamp(0)));
+        assert!(
+            stamp(0).starts_with(&sb.get(first).unwrap().time.format("[%Y-%m-%d ").to_string())
+        );
+        // Timestamps not shown: none copied.
+        assert_eq!(s.text(&sb, false), "alpha beta");
+        // A double click on the first word: just the word. Dragging on into
+        // the next line brings that line's stamp.
+        let mut s = Selection::expanded(p(0, 0), p(0, 4), Unit::Word);
+        assert_eq!(s.text(&sb, true), "alpha");
+        s.extend_to(p(1, 1), &sb);
+        assert_eq!(s.text(&sb, true), format!("alpha beta\n{}gamma", stamp(1)));
     }
 
     #[test]
