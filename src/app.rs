@@ -8,13 +8,14 @@ use std::time::{Duration, Instant};
 
 use clap::ValueEnum;
 use ratatui::crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use serialport::SerialPort;
 
 use crate::complete::{self, Completion, Vocabulary};
 use crate::editor::LineEditor;
 use crate::scrollback::{Attr, Line, Pos, Scrollback};
+use crate::select::{self, Point, Selection};
 use crate::serial::PortSettings;
 
 pub enum AppEvent {
@@ -153,6 +154,8 @@ pub struct Capture {
 
 /// Rows scrolled per mouse wheel step.
 const WHEEL_ROWS: usize = 3;
+/// Clicks closer together than this make a double or triple click.
+const MULTI_CLICK: Duration = Duration::from_millis(400);
 
 /// Width taken by the "[HH:MM:SS.mmm] " prefix.
 pub const TIMESTAMP_WIDTH: usize = 15;
@@ -195,6 +198,12 @@ pub struct App {
     /// Enter or Tab was pressed while the device was busy with a completion.
     submit_pending: bool,
     tab_pending: bool,
+    /// Output text selected with the mouse.
+    pub selection: Option<Selection>,
+    /// The last left click: when, where, and how many in a row.
+    last_click: Option<(Instant, u16, u16, u8)>,
+    /// Text waiting to be put on the clipboard by the main loop.
+    pub copy_request: Option<String>,
 }
 
 impl App {
@@ -240,6 +249,9 @@ impl App {
             cleanup: None,
             submit_pending: false,
             tab_pending: false,
+            selection: None,
+            last_click: None,
+            copy_request: None,
         };
         for w in &opts.words {
             app.vocab.add_word(w);
@@ -291,7 +303,7 @@ impl App {
             }
             AppEvent::Term(Event::Key(key)) if key.kind != KeyEventKind::Release => self.key(key),
             AppEvent::Term(Event::Paste(text)) => self.paste(&text),
-            AppEvent::Term(Event::Mouse(m)) => self.mouse_event(m.kind),
+            AppEvent::Term(Event::Mouse(m)) => self.mouse_event(m),
             // Resize needs nothing: the next draw re-wraps the logical lines.
             AppEvent::Term(_) => {}
         }
@@ -299,16 +311,103 @@ impl App {
 
     /// The wheel scrolls the output (or moves through an open completion
     /// list). Never the input history: that stays on the Up/Down keys.
-    fn mouse_event(&mut self, kind: MouseEventKind) {
+    /// The left button selects output text and copies it.
+    fn mouse_event(&mut self, m: MouseEvent) {
         if self.show_help {
             return;
         }
-        match (kind, self.completion.as_mut()) {
+        match (m.kind, self.completion.as_mut()) {
             (MouseEventKind::ScrollUp, Some(c)) => c.prev(),
             (MouseEventKind::ScrollDown, Some(c)) => c.next(),
             (MouseEventKind::ScrollUp, None) => self.scroll_up(WHEEL_ROWS),
             (MouseEventKind::ScrollDown, None) => self.scroll_down(WHEEL_ROWS),
+            (MouseEventKind::Down(MouseButton::Left), _) => self.mouse_down(m.column, m.row),
+            (MouseEventKind::Drag(MouseButton::Left), _) => self.mouse_drag(m.column, m.row),
+            (MouseEventKind::Up(MouseButton::Left), _) => self.mouse_up(),
             _ => {}
+        }
+    }
+
+    /// The output cell under a screen position.
+    fn point_at(&self, x: u16, y: u16) -> Option<Point> {
+        let rows = self
+            .sb
+            .visible(self.anchor, self.content_width(), self.out_height);
+        select::point_at(&self.sb, &rows, self.prefix_width(), x.into(), y.into())
+    }
+
+    /// A click starts a selection; a double click selects a word and a
+    /// triple click the whole line.
+    fn mouse_down(&mut self, x: u16, y: u16) {
+        let now = Instant::now();
+        let count = match self.last_click {
+            Some((t, lx, ly, n)) if now - t < MULTI_CLICK && (lx, ly) == (x, y) => n % 3 + 1,
+            _ => 1,
+        };
+        self.last_click = Some((now, x, y, count));
+        self.selection = None;
+        if usize::from(y) >= self.out_height {
+            return;
+        }
+        let Some(p) = self.point_at(x, y) else { return };
+        let cells = self.sb.get(p.line).map_or(&[][..], |l| &l.cells[..]);
+        let at = |col| Point { line: p.line, col };
+        match count {
+            1 => {
+                let mut s = Selection::new(p, p);
+                s.dragging = true;
+                self.selection = Some(s);
+            }
+            2 => {
+                let (start, end) = select::word_at(cells, p.col);
+                self.selection = Some(Selection::new(at(start), at(end)));
+                self.copy_selection();
+            }
+            _ => {
+                let end = cells.len().saturating_sub(1);
+                self.selection = Some(Selection::new(at(0), at(end)));
+                self.copy_selection();
+            }
+        }
+    }
+
+    /// Dragging extends the selection. Dragging below the output scrolls it.
+    fn mouse_drag(&mut self, x: u16, y: u16) {
+        if !self.selection.as_ref().is_some_and(|s| s.dragging) {
+            return;
+        }
+        let mut y = y;
+        if usize::from(y) >= self.out_height {
+            self.scroll_down(1);
+            y = self.out_height.saturating_sub(1) as u16;
+        }
+        let p = self.point_at(x, y);
+        if let (Some(s), Some(p)) = (self.selection.as_mut(), p) {
+            s.head = p;
+            s.moved = true;
+        }
+    }
+
+    /// Releasing the button copies what was dragged over. A plain click
+    /// clears the selection.
+    fn mouse_up(&mut self) {
+        let Some(s) = self.selection.as_mut().filter(|s| s.dragging) else {
+            return;
+        };
+        s.dragging = false;
+        if s.moved {
+            self.copy_selection();
+        } else {
+            self.selection = None;
+        }
+    }
+
+    fn copy_selection(&mut self) {
+        if let Some(s) = &self.selection {
+            let text = s.text(&self.sb);
+            if !text.is_empty() {
+                self.copy_request = Some(text);
+            }
         }
     }
 
@@ -325,6 +424,7 @@ impl App {
     }
 
     fn key(&mut self, key: KeyEvent) {
+        self.selection = None;
         if self.show_help {
             self.show_help = false;
             return;
@@ -399,7 +499,7 @@ impl App {
             'o' => {
                 self.mouse = !self.mouse;
                 self.flash(if self.mouse {
-                    "Mouse on: wheel scrolls output (hold Shift/Option to select text)"
+                    "Mouse on: wheel scrolls, drag selects and copies"
                 } else {
                     "Mouse off: terminal selects text; PgUp/PgDn scroll"
                 });

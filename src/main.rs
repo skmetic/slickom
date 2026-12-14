@@ -7,9 +7,11 @@
 //!   stream can never overwrite.
 
 mod app;
+mod clipboard;
 mod complete;
 mod editor;
 mod scrollback;
+mod select;
 mod serial;
 mod ui;
 
@@ -94,9 +96,9 @@ struct Cli {
     #[arg(long, default_value_t = 100_000)]
     scrollback: usize,
 
-    /// Do not capture the mouse. The wheel then no longer scrolls the
-    /// output, but the terminal's own text selection works without holding
-    /// Shift (or Option).
+    /// Do not capture the mouse: leave it to the terminal. The wheel then no
+    /// longer scrolls the output, and text is selected by the terminal
+    /// instead of slickom.
     #[arg(long)]
     no_mouse: bool,
 
@@ -116,10 +118,11 @@ struct Cli {
     list: bool,
 }
 
-/// Report mouse buttons and the wheel (xterm mode 1000) in SGR encoding
-/// (1006). Not motion tracking, which would redraw on every mouse move.
-const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1006h";
-const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1000l";
+/// Report mouse buttons, the wheel and motion while a button is held (xterm
+/// mode 1002, for selecting text) in SGR encoding (1006). Not every mouse
+/// move (1003), which would redraw all the time.
+const MOUSE_ON: &str = "\x1b[?1002h\x1b[?1006h";
+const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1002l";
 
 fn main() {
     if let Err(e) = run() {
@@ -239,6 +242,10 @@ fn run() -> Result<()> {
                 }
             }
             app.tick();
+            if let Some(text) = app.copy_request.take() {
+                let msg = clipboard::copy(&text);
+                app.flash(msg);
+            }
             if app.quit {
                 break;
             }

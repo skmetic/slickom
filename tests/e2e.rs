@@ -131,6 +131,8 @@ struct Slickom {
     child: Child,
     term: File,
     screen: Arc<Mutex<vt100::Parser>>,
+    /// Everything slickom wrote to its terminal.
+    raw: Arc<Mutex<Vec<u8>>>,
 }
 
 impl Slickom {
@@ -143,6 +145,8 @@ impl Slickom {
         cmd.arg(&device.path)
             .args(args)
             .env("TERM", "xterm-256color")
+            // Copy through the terminal, never to the real clipboard.
+            .env("SLICKOM_CLIPBOARD", "osc52")
             .stdin(tty(&pty.slave))
             .stdout(tty(&pty.slave))
             .stderr(tty(&pty.slave));
@@ -159,13 +163,16 @@ impl Slickom {
         drop(pty.slave);
 
         let screen = Arc::new(Mutex::new(vt100::Parser::new(nz(rows), nz(cols), 0)));
-        let (mut reader, parser) = (pty.master.try_clone().unwrap(), screen.clone());
+        let raw = Arc::new(Mutex::new(Vec::new()));
+        let (mut reader, parser, log) =
+            (pty.master.try_clone().unwrap(), screen.clone(), raw.clone());
         thread::spawn(move || {
             let mut buf = [0u8; 8192];
             while let Ok(n) = reader.read(&mut buf) {
                 if n == 0 {
                     break;
                 }
+                log.lock().unwrap().extend_from_slice(&buf[..n]);
                 parser.lock().unwrap().process(&buf[..n]);
             }
         });
@@ -173,6 +180,7 @@ impl Slickom {
             child,
             term: pty.master,
             screen,
+            raw,
         };
         s.wait_screen("the status bar", |rows| {
             rows.iter().any(|r| r.contains("Ctrl-A Z help"))
@@ -518,10 +526,11 @@ fn mouse_wheel_scrolls_output_not_history() {
             p.screen().mouse_protocol_encoding(),
         )
     };
-    // slickom asks the terminal to report the wheel (not every mouse move).
+    // slickom asks the terminal to report the wheel and drags (not every
+    // mouse move).
     wait_for(
         "mouse reporting on",
-        || mouse_mode(&sim) == (MouseProtocolMode::PressRelease, MouseProtocolEncoding::Sgr),
+        || mouse_mode(&sim) == (MouseProtocolMode::ButtonMotion, MouseProtocolEncoding::Sgr),
         || format!("{:?}", mouse_mode(&sim)),
     );
 
@@ -558,6 +567,65 @@ fn mouse_wheel_scrolls_output_not_history() {
         "mouse reporting off",
         || mouse_mode(&sim).0 == MouseProtocolMode::None,
         || format!("{:?}", mouse_mode(&sim)),
+    );
+    sim.quit();
+}
+
+/// The text slickom last put on the clipboard with OSC 52.
+fn osc52(sim: &Slickom) -> Option<String> {
+    let raw = String::from_utf8_lossy(&sim.raw.lock().unwrap()).into_owned();
+    let start = raw.rfind("\x1b]52;c;")? + 7;
+    let end = start + raw[start..].find('\x07')?;
+    let mut bits = 0u32;
+    let mut n = 0;
+    let mut out = Vec::new();
+    for c in raw[start..end].bytes().take_while(|&c| c != b'=') {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            _ => 63,
+        };
+        bits = bits << 6 | v as u32;
+        n += 6;
+        if n >= 8 {
+            n -= 8;
+            out.push((bits >> n) as u8);
+        }
+    }
+    Some(String::from_utf8(out).unwrap())
+}
+
+#[test]
+fn mouse_drag_selects_and_copies_output() {
+    let dev = Device::silent();
+    let mut sim = Slickom::start(&dev, &[]);
+    dev.send(b"alpha beta\r\ngamma delta\r\n");
+    sim.wait_text("gamma delta");
+    let row = sim.rows().iter().position(|r| r.contains("alpha")).unwrap() + 1;
+
+    // Drag from "beta" to "gamma" (SGR coordinates are 1-based).
+    sim.keys(format!("\x1b[<0;7;{row}M").as_bytes());
+    sim.keys(format!("\x1b[<32;9;{row}M").as_bytes());
+    sim.keys(format!("\x1b[<32;5;{}M", row + 1).as_bytes());
+    sim.keys(format!("\x1b[<0;5;{}m", row + 1).as_bytes());
+    sim.wait_text("Sent 10 characters");
+    assert_eq!(osc52(&sim).as_deref(), Some("beta\ngamma"));
+    // The selection is shown reversed.
+    let reversed = |col| {
+        let p = sim.screen.lock().unwrap();
+        p.screen().cell(row as u16 - 1, col).unwrap().inverse()
+    };
+    assert!(reversed(6) && !reversed(5));
+
+    // A double click copies the word under the mouse.
+    sim.keys(format!("\x1b[<0;9;{}M\x1b[<0;9;{}m", row + 1, row + 1).as_bytes());
+    sim.keys(format!("\x1b[<0;9;{}M\x1b[<0;9;{}m", row + 1, row + 1).as_bytes());
+    wait_for(
+        "the word copied",
+        || osc52(&sim).as_deref() == Some("delta"),
+        || format!("{:?}", osc52(&sim)),
     );
     sim.quit();
 }
