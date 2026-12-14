@@ -74,6 +74,47 @@ On Linux your user needs access to the device, usually by being in the
 | `-C, --capture FILE` | | append received lines to FILE |
 | `--scrollback` | 100000 | lines kept in memory |
 | `--no-mouse` | | leave the mouse to the terminal (see [Text selection](#other-behaviour)) |
+| `-p, --profile NAME` | | use a profile from the config file (see [Config file](#config-file)) |
+| `--config FILE` | | config file to use instead of the default one |
+
+## Config file
+
+Options you always use can go in a config file, so you do not have to type
+them. slickom reads `~/.config/slickom/config.toml` (or
+`$XDG_CONFIG_HOME/slickom/config.toml`, on macOS too) if it exists;
+`--config FILE` reads another file instead.
+
+The keys are the long option names from the table above, without the
+dashes. Options at the top of the file always apply. A `[profile.NAME]`
+section holds options that apply only with `-p NAME`, on top of the
+top-level ones:
+
+```toml
+# Always:
+timestamps = true
+
+# slickom -p joan
+[profile.joan]
+device = "/dev/cu.usbserial-1410"
+words = "~/joan-commands.txt"
+
+# slickom -p bootloader
+[profile.bootloader]
+device = "/dev/ttyUSB0"
+baud = 921600
+char-mode = true
+no-mouse = true
+```
+
+- Options on the command line win over the file, and a device on the
+  command line replaces the profile's `device`.
+- On/off options take `true` or `false`. A profile's `false` cannot turn
+  off an option that is `true` at the top of the file; put that option in
+  the profiles that need it instead.
+- `~/` at the start of `capture` and `words` means your home directory.
+- `list`, `profile` and `config` cannot be set in the file.
+- A mistake in the file (an unknown key, a wrong value, a profile that does
+  not exist) stops slickom with a message that names the file.
 
 ## Keys
 
@@ -194,6 +235,7 @@ matches several per line (like bash and many embedded shells).
 | File | Contents |
 | --- | --- |
 | `src/main.rs` | command-line options, terminal setup, event loop |
+| `src/config.rs` | the config file and its profiles |
 | `src/app.rs` | application state, key handling, commands, capture |
 | `src/scrollback.rs` | line buffer, escape-sequence parser, wrapping and scroll positions |
 | `src/editor.rs` | the input line editor and its history |

@@ -9,12 +9,14 @@
 mod app;
 mod clipboard;
 mod complete;
+mod config;
 mod editor;
 mod scrollback;
 mod select;
 mod serial;
 mod ui;
 
+use std::ffi::OsString;
 use std::io::stdout;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -22,8 +24,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
-use clap::Parser;
+use anyhow::{Context, Result, anyhow, bail};
+use clap::{CommandFactory, Parser};
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste,
 };
@@ -36,7 +38,10 @@ use serial::{FlowArg, ParityArg, PortSettings};
 #[derive(Parser, Debug)]
 #[command(
     version,
-    about = "A minicom-like serial terminal with a resize-safe scrollback and a dedicated input line"
+    about = "A minicom-like serial terminal with a resize-safe scrollback and a dedicated input line",
+    after_help = "Options can also be set in ~/.config/slickom/config.toml (or $XDG_CONFIG_HOME/slickom/config.toml); see the README.",
+    // Options from the config file come first; a later one wins.
+    args_override_self = true
 )]
 struct Cli {
     /// Serial device, e.g. /dev/ttyUSB0 or /dev/cu.usbserial-1410.
@@ -113,9 +118,60 @@ struct Cli {
     #[arg(short = 'w', long, value_name = "FILE")]
     words: Option<PathBuf>,
 
+    /// Use the options of this profile from the config file
+    /// ([profile.NAME]).
+    #[arg(short, long, value_name = "NAME")]
+    profile: Option<String>,
+
+    /// Config file to use instead of ~/.config/slickom/config.toml.
+    #[arg(long, value_name = "FILE")]
+    config: Option<PathBuf>,
+
     /// List serial ports and exit.
     #[arg(short, long)]
     list: bool,
+}
+
+/// Parse the command line, with the options from the config file in front
+/// of it.
+fn parse_cli(argv: Vec<OsString>) -> Result<Cli> {
+    let cli = Cli::parse_from(&argv);
+    let config = config::read(cli.config.as_deref())?;
+    merge(cli, argv, config)
+}
+
+fn merge(cli: Cli, argv: Vec<OsString>, config: Option<(PathBuf, String)>) -> Result<Cli> {
+    let Some((path, text)) = config else {
+        if let Some(name) = &cli.profile {
+            let path = config::default_path().unwrap_or_default();
+            bail!(
+                "profile `{name}` asked for, but there is no config file ({})",
+                path.display()
+            );
+        }
+        return Ok(cli);
+    };
+    let has_device = cli.device.is_some() || cli.device_flag.is_some();
+    let in_file = |e: anyhow::Error| anyhow!("{}: {e:#}", path.display());
+    let args = config::args(&text, cli.profile.as_deref(), &Cli::command(), has_device)
+        .map_err(in_file)?;
+    if args.is_empty() {
+        return Ok(cli);
+    }
+    // Check the file's options on their own first, so that a mistake in
+    // them is reported as one in the file.
+    let argv0 = argv.first().cloned().unwrap_or_else(|| "slickom".into());
+    let clap_msg = |e: clap::Error| {
+        let s = e.to_string();
+        let first = s.lines().next().unwrap_or_default();
+        first.strip_prefix("error: ").unwrap_or(first).to_string()
+    };
+    Cli::try_parse_from(std::iter::once(argv0.clone()).chain(args.iter().map(OsString::from)))
+        .map_err(|e| in_file(anyhow!(clap_msg(e))))?;
+    let merged = std::iter::once(argv0)
+        .chain(args.into_iter().map(OsString::from))
+        .chain(argv.into_iter().skip(1));
+    Ok(Cli::parse_from(merged))
 }
 
 /// Report mouse buttons, the wheel and motion while a button is held (xterm
@@ -132,7 +188,7 @@ fn main() {
 }
 
 fn run() -> Result<()> {
-    let cli = Cli::parse();
+    let cli = parse_cli(std::env::args_os().collect())?;
 
     if cli.list {
         let ports = serial::list_ports();
@@ -256,4 +312,72 @@ fn run() -> Result<()> {
     let _ = execute!(stdout(), DisableBracketedPaste, DisableMouseCapture);
     ratatui::restore();
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CONFIG: &str = r#"
+timestamps = true
+baud = 9600
+
+[profile.joan]
+device = "/dev/joan"
+tab = "words"
+no-mouse = true
+
+[profile.fast]
+baud = "921600"
+timestamps = false
+"#;
+
+    fn cli(args: &[&str], text: &str) -> Result<Cli> {
+        let argv: Vec<OsString> = std::iter::once("slickom")
+            .chain(args.iter().copied())
+            .map(OsString::from)
+            .collect();
+        let first = Cli::try_parse_from(&argv)?;
+        merge(first, argv, Some(("test.toml".into(), text.to_string())))
+    }
+
+    #[test]
+    fn top_level_options_apply_without_a_profile() {
+        let c = cli(&[], CONFIG).unwrap();
+        assert_eq!(c.baud, 9600);
+        assert!(c.timestamps);
+        assert!(!c.no_mouse);
+        assert_eq!(c.device_flag, None);
+    }
+
+    #[test]
+    fn a_profile_adds_to_the_top_level_and_the_command_line_wins() {
+        let c = cli(&["-p", "joan"], CONFIG).unwrap();
+        assert_eq!(c.device_flag.as_deref(), Some("/dev/joan"));
+        assert_eq!(c.tab, TabMode::Words);
+        assert!(c.no_mouse && c.timestamps);
+        assert_eq!(c.baud, 9600);
+
+        let c = cli(&["-p", "fast", "-b", "115200"], CONFIG).unwrap();
+        assert_eq!(c.baud, 115200);
+        // `false` in a profile cannot turn off a flag set at the top level.
+        assert!(c.timestamps);
+
+        // A device on the command line replaces the profile's.
+        let c = cli(&["-p", "joan", "/dev/other"], CONFIG).unwrap();
+        assert_eq!(c.device.as_deref(), Some("/dev/other"));
+        assert_eq!(c.device_flag, None);
+    }
+
+    #[test]
+    fn mistakes_in_the_file_name_the_file() {
+        let err = |args: &[&str], text: &str| format!("{:#}", cli(args, text).unwrap_err());
+        assert!(err(&["-p", "nope"], CONFIG).contains("profiles: fast, joan"));
+        assert!(err(&[], "bogus = 1").contains("unknown option `bogus`"));
+        assert!(err(&[], "baud = \"fast\"").starts_with("test.toml: invalid value"));
+        assert!(err(&[], "echo = \"yes\"").contains("must be true or false"));
+        assert!(err(&[], "profile = \"joan\"").contains("must be a table"));
+        assert!(err(&[], "list = true").contains("cannot be set"));
+        assert!(err(&[], "baud = ").contains("not valid TOML"));
+    }
 }
